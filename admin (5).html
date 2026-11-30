@@ -1,0 +1,51 @@
+<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Control Center</title><style>
+*{box-sizing:border-box}body{margin:0;background:#0b1220;color:#eef4ff;font:15px system-ui,Arial}.wrap{max-width:900px;margin:auto;padding:20px}.head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}h1{margin:0;font-size:24px}.muted{color:#9fb0c9}.card{background:#142039;border:1px solid #2a3c5b;border-radius:15px;padding:16px;margin:14px 0}.slot{padding:14px 0;border-top:1px solid #2b3b56}.slot:first-child{border-top:0}label{display:block;color:#b3c2d8;font-size:13px;margin:8px 0 4px}input[type=url]{width:100%;padding:12px;border:1px solid #344965;border-radius:9px;background:#0b1629;color:white}input[type=checkbox]{width:auto}button{border:0;border-radius:9px;padding:12px 17px;background:#39d6a1;color:#05271d;font-weight:700;cursor:pointer}.save{margin-top:10px;min-width:130px}.status{white-space:pre-wrap;color:#b6c5dc;font-size:13px}.note{background:#342c1c;color:#ffe5a6;border-radius:10px;padding:12px;font-size:13px;line-height:1.5}.tag{border:1px solid #34765f;border-radius:99px;padding:6px 10px;color:#91efc9;font-size:12px}.save:disabled{opacity:.55;cursor:wait}</style></head><body><main class="wrap">
+<header class="head"><div><h1>CONTROL CENTER</h1><div class="muted">10 software destinations</div></div><span class="tag">ADMIN</span></header>
+<div class="note">প্রতিটি সফটওয়্যারের লিংক আলাদাভাবে Save হবে। Firebase Realtime Database URL সঠিকভাবে বসানো এবং Database Rules-এ অনুমতি থাকা আবশ্যক। Public write চালু করলে অন্যরাও লিংক বদলাতে পারে—নিরাপদ Authentication/Rules ব্যবহার করুন।</div>
+<section class="card"><div id="status" class="status">Firebase configuration যাচাই হচ্ছে…</div></section>
+<section class="card"><h2>Software Link Settings</h2><p class="muted">প্রতিটি লিংক শুধু একই নম্বরের সফটওয়্যারে যাবে।</p><div id="items"></div></section>
+</main>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-database-compat.js"></script><script>
+const status=document.getElementById('status'),items=document.getElementById('items');let db=null;
+for(let i=1;i<=10;i++){
+ const key='panel'+String(i).padStart(2,'0'),row=document.createElement('div');
+ row.className='slot';
+ row.innerHTML='<h3>LINK '+String(i).padStart(2,'0')+' → SOFTWARE '+String(i).padStart(2,'0')+'</h3><label>Website URL</label><input type="url" id="'+key+'" placeholder="https://example.com"><label><input type="checkbox" id="'+key+'enabled" checked> Enable this software</label><br><button class="save" type="button" data-key="'+key+'">SAVE LINK '+String(i).padStart(2,'0')+'</button><div class="status" id="'+key+'status"></div>';
+ items.appendChild(row);
+}
+const firebaseConfig = {
+ apiKey:"AIzaSyDZ5_8Z-ex3994QMSeBpAtjEkGNuhtCgz0",
+ authDomain:"sultana-e512c.firebaseapp.com",
+ databaseURL:"https://sultana-e512c-default-rtdb.firebaseio.com",
+ projectId:"sultana-e512c",
+ storageBucket:"sultana-e512c.firebasestorage.app",
+ messagingSenderId:"328158897538",
+ appId:"1:328158897538:web:06147d1449d520cd86db9b",
+ measurementId:"G-75RB0YCTCV"
+};
+try{
+ firebase.initializeApp(firebaseConfig);db=firebase.database();
+ status.textContent='Firebase connected. Login ছাড়াই Software Link Save করতে পারবেন।';
+ db.ref('destinations').on('value',snap=>{
+  const d=snap.val()||{};
+  for(let i=1;i<=10;i++){
+   const k='panel'+String(i).padStart(2,'0'),v=d[k]||{},el=document.getElementById(k);
+   if(document.activeElement!==el)el.value=v.url||'';
+   document.getElementById(k+'enabled').checked=v.enabled!==false;
+  }
+ },e=>{status.textContent='Firebase read error: '+e.code+' — '+e.message;});
+}catch(e){status.textContent='Firebase connection error: '+e.message;}
+async function saveOne(k,btn){
+ const msg=document.getElementById(k+'status'),url=document.getElementById(k).value.trim();
+ if(!db){msg.textContent='Firebase সংযোগ হয়নি।';return;}
+ if(url){try{const u=new URL(url);if(!['http:','https:'].includes(u.protocol))throw Error();}
+ catch{msg.textContent='সঠিক URL দিন (https:// বা http:// দিয়ে শুরু হতে হবে)।';return;}}
+ btn.disabled=true;btn.textContent='SAVING…';msg.textContent='';
+ try{
+  await db.ref('destinations/'+k).set({url,enabled:document.getElementById(k+'enabled').checked});
+  msg.textContent='সফলভাবে Save হয়েছে।';
+ }catch(e){msg.textContent='Save হয়নি: '+e.code+' — '+e.message+'। Firebase Database Rules পরীক্ষা করুন।';}
+ finally{btn.disabled=false;btn.textContent='SAVE LINK '+k.slice(-2);}
+}
+document.querySelectorAll('.save').forEach(btn=>btn.addEventListener('click',()=>saveOne(btn.dataset.key,btn)));
+</script></body></html>
