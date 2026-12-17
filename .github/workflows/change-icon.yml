@@ -1,4 +1,4 @@
-name: Change App Icon PNG
+name: Change App Icon
 
 on:
   workflow_dispatch:
@@ -14,38 +14,156 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           echo "$BT" >> $GITHUB_PATH
-          sudo apt-get update
-          sudo apt-get install -y imagemagick
-          wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -O apktool.jar
+          pip install pillow || pip install --break-system-packages pillow
 
-      - name: Decode APK (code is not touched)
-        run: java -jar apktool.jar d -s -f app.apk -o out
-
-      - name: Point the app icon to your PNG
+      - name: Add icon outside res and redirect pointer (res and dex untouched)
         run: |
-          M=out/AndroidManifest.xml
-          echo "Before:"
-          grep -oE 'android:(icon|roundIcon)="[^"]*"' $M || true
-          sed -i -E 's/ android:roundIcon="[^"]*"//g; s/android:icon="[^"]*"/android:icon="@mipmap\/ic_launcher_new"/g' $M
-          echo "After:"
-          grep -oE 'android:(icon|roundIcon)="[^"]*"' $M || true
-          grep -q 'ic_launcher_new' $M || { echo "ERROR: android:icon not found in manifest"; exit 1; }
-          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
-            D=${pair%%:*}
-            S=${pair##*:}
-            mkdir -p out/res/mipmap-$D
-            convert icon.png -background none -resize ${S}x${S} -gravity center -extent ${S}x${S} out/res/mipmap-$D/ic_launcher_new.png
-          done
-          ls out/res | grep mipmap
+          python3 - <<'PY'
+          import re, io, sys, subprocess, zipfile
+          from PIL import Image
 
-      - name: Rebuild APK
-        run: java -jar apktool.jar b out -o rebuilt.apk
+          APK = 'app.apk'
+
+          def sh(*a):
+              return subprocess.run(a, capture_output=True, text=True).stdout
+
+          badging = sh('aapt2', 'dump', 'badging', APK)
+          paths = set(re.findall(r"application-icon-\d+:'([^']+)'", badging))
+          m = re.search(r"icon='([^']+)'", badging)
+          if m:
+              paths.add(m.group(1))
+          print('Icon paths:', sorted(paths))
+
+          by_key = {}
+          cur = []
+          for line in sh('aapt2', 'dump', 'resources', APK).splitlines():
+              r = re.search(r'resource (0x[0-9a-fA-F]+) (?:[\w.]+:)?(\w+/\w+)', line)
+              if r:
+                  cur = by_key.setdefault(r.group(1).lower(), [])
+                  by_key[r.group(2)] = cur
+                  continue
+              f = re.search(r'\(file\) (\S+)', line)
+              if f:
+                  cur.append(f.group(1))
+
+          # res file that currently draws the icon -> what to draw instead
+          targets = {}
+          for p in paths:
+              if p.endswith(('.png', '.webp')):
+                  targets[p] = 'full'
+          for p in [x for x in paths if x.endswith('.xml')]:
+              tree = sh('aapt2', 'dump', 'xmltree', '--file', p, APK)
+              layer = None
+              for line in tree.splitlines():
+                  e = re.search(r'E: (background|foreground|monochrome)', line)
+                  if e:
+                      layer = e.group(1)
+                      continue
+                  if layer and 'drawable(' in line:
+                      k = re.search(r'=@(\S+)', line).group(1)
+                      k = re.sub(r'^[\w.]+:', '', k)
+                      for fp in (by_key.get(k.lower()) or by_key.get(k) or []):
+                          targets[fp] = 'bg' if layer == 'background' else 'fg'
+                      layer = None
+          print('Icon files that will be bypassed (left untouched):', targets)
+          if not targets:
+              sys.exit('ERROR: no icon file found')
+
+          zin = zipfile.ZipFile(APK)
+          names = set(zin.namelist())
+
+          # ---- PNG images from icon.png ----
+          SZ = 432
+          src = Image.open('icon.png').convert('RGBA')
+          base = Image.new('RGBA', src.size, (0, 0, 0, 255))
+          base.alpha_composite(src)
+          rgb = base.convert('RGB')
+          bbox = rgb.convert('L').point(lambda v: 255 if v > 40 else 0).getbbox() or (0, 0) + src.size
+          crop = rgb.crop(bbox)
+          alpha = crop.convert('L').point(lambda v: min(255, v * 4))
+          crop = crop.convert('RGBA')
+          crop.putalpha(alpha)
+          ratio = 0.58 * SZ / max(crop.size)
+          lg = crop.resize((max(1, round(crop.width * ratio)), max(1, round(crop.height * ratio))), Image.LANCZOS)
+          fg = Image.new('RGBA', (SZ, SZ), (0, 0, 0, 0))
+          fg.paste(lg, ((SZ - lg.width) // 2, (SZ - lg.height) // 2), lg)
+          bg = Image.new('RGBA', (SZ, SZ), (0, 0, 0, 255))
+          full_src = base.convert('RGBA')
+
+          def to_png(im):
+              b = io.BytesIO()
+              im.save(b, 'PNG')
+              return b.getvalue()
+
+          def make_image(fp, mode):
+              if mode == 'bg':
+                  return to_png(bg)
+              if mode == 'fg':
+                  return to_png(fg)
+              try:
+                  w, h = Image.open(io.BytesIO(zin.read(fp))).size
+              except Exception:
+                  w = h = 192
+              return to_png(full_src.resize((w, h), Image.LANCZOS))
+
+          # ---- new path OUTSIDE res/, exactly the same length as the old path ----
+          newpath = {}
+          used = set()
+          for i, (fp, mode) in enumerate(sorted(targets.items())):
+              L = len(fp)
+              kind = {'bg': 'b', 'fg': 'f', 'full': 'a'}[mode] + str(i)
+              if L >= 128 or L - 6 < len(kind):
+                  sys.exit('ERROR: path too short/long to redirect: ' + fp)
+              for d in 'iqjzk':
+                  cand = d + '/' + kind.ljust(L - 6, 'x') + '.png'
+                  if cand not in names and cand not in used:
+                      newpath[fp] = cand
+                      used.add(cand)
+                      break
+              else:
+                  sys.exit('ERROR: could not pick a new path for ' + fp)
+          print('Redirect:', newpath)
+
+          # ---- same-length patch of the path strings in resources.arsc ----
+          arsc = zin.read('resources.arsc')
+          for fp, new in newpath.items():
+              L = len(fp)
+              hits = 0
+              pats = [
+                  (bytes([L, L]) + fp.encode() + b'\x00', bytes([L, L]) + new.encode() + b'\x00'),
+                  (L.to_bytes(2, 'little') + fp.encode('utf-16le') + b'\x00\x00',
+                   L.to_bytes(2, 'little') + new.encode('utf-16le') + b'\x00\x00'),
+              ]
+              for o, w in pats:
+                  c = arsc.count(o)
+                  if c:
+                      arsc = arsc.replace(o, w)
+                      hits += c
+              print('arsc patch', fp, '->', new, 'hits:', hits)
+              if hits == 0:
+                  sys.exit('ERROR: ' + fp + ' not found in resources.arsc')
+
+          with zipfile.ZipFile('stripped.apk', 'w') as zout:
+              for item in zin.infolist():
+                  name = item.filename
+                  if re.match(r'META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$', name):
+                      continue
+                  data = zin.read(name)
+                  if name == 'resources.arsc':
+                      data = arsc
+                  zout.writestr(item, data, compress_type=item.compress_type)
+              for fp, new in newpath.items():
+                  zi = zipfile.ZipInfo(new, date_time=(2020, 1, 1, 0, 0, 0))
+                  zi.compress_type = zipfile.ZIP_DEFLATED
+                  zout.writestr(zi, make_image(fp, targets[fp]))
+          print('Done. res/ and classes.dex copied unchanged.')
+          PY
 
       - name: Align and sign
         run: |
           keytool -genkeypair -keystore ks.jks -alias key -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass android -keypass android -dname "CN=Android"
-          zipalign -p -f 4 rebuilt.apk aligned.apk
+          zipalign -p -f 4 stripped.apk aligned.apk
           apksigner sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
             --out new-app.apk aligned.apk
 
