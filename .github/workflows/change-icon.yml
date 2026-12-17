@@ -45,24 +45,34 @@ jobs:
           tx = (108 - W * s) / 2
           ty = (108 - H * s) / 2
 
+          def lerp(c1, c2, t):
+              return tuple(round(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
+
+          top, mid, bot = (0xF7, 0xE5, 0x8A), (0xD9, 0xAE, 0x3C), (0xAA, 0x7A, 0x1E)
+          N = 8
+          W10, H10 = W / abs(sx), H / abs(sy)
+          bands = ''
+          for i in range(N):
+              t = (i + 0.5) / N          # 0 = top of logo, 1 = bottom
+              c = lerp(top, mid, t * 2) if t < 0.5 else lerp(mid, bot, (t - 0.5) * 2)
+              col = '#FF%02X%02X%02X' % c
+              # potrace space is flipped: top of the image has the largest y
+              y1 = H10 * (1 - i / N) + 2
+              y0 = H10 * (1 - (i + 1) / N) - (2 if i < N - 1 else 20)
+              if i == 0:
+                  y1 = H10 + 20
+              bands += f"""      <group>
+                <clip-path android:pathData="M-20,{y0:.1f}L{W10 + 20:.1f},{y0:.1f}L{W10 + 20:.1f},{y1:.1f}L-20,{y1:.1f}z" />
+                <path android:fillColor="{col}" android:pathData="{d}" />
+              </group>
+          """
+
           fg = f"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
-              xmlns:aapt="http://schemas.android.com/aapt"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
             <group android:translateX="{tx}" android:translateY="{ty}" android:scaleX="{s}" android:scaleY="{s}">
               <group android:translateX="{tx0}" android:translateY="{ty0}" android:scaleX="{sx}" android:scaleY="{sy}">
-                <path android:pathData="{d}">
-                  <aapt:attr name="android:fillColor">
-                    <gradient android:type="linear"
-                        android:startX="0" android:startY="{H / sx}"
-                        android:endX="{W / sx}" android:endY="0">
-                      <item android:offset="0.0" android:color="#FFF7E58A" />
-                      <item android:offset="0.5" android:color="#FFD9AE3C" />
-                      <item android:offset="1.0" android:color="#FFAA7A1E" />
-                    </gradient>
-                  </aapt:attr>
-                </path>
-              </group>
+          {bands}    </group>
             </group>
           </vector>
           """
@@ -83,6 +93,7 @@ jobs:
           aapt2 link -I "$JAR" --manifest vec/AndroidManifest.xml -o vec/out.apk vec/compiled.zip
           unzip -o vec/out.apk 'res/*' -d vec/out
           find vec/out -type f
+          [ "$(find vec/out -type f | wc -l)" = "2" ] || { echo "ERROR: extra generated resources"; exit 1; }
           cp "$(find vec/out -name fg.xml | head -1)" vec/fg.bin
           cp "$(find vec/out -name bg.xml | head -1)" vec/bg.bin
 
@@ -198,5 +209,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: new-app
-          path: new-app.apk
+          path: new-app.app
           
