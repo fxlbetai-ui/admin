@@ -1,0 +1,128 @@
+name: Change App Icon
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup tools
+        run: |
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          echo "$BT" >> $GITHUB_PATH
+          pip install pillow || pip install --break-system-packages pillow
+
+      - name: Replace only icon image files inside the APK
+        run: |
+          python3 - <<'PY'
+          import re, io, sys, subprocess, zipfile
+          from PIL import Image
+
+          APK = 'app.apk'
+
+          def sh(*a):
+              return subprocess.run(a, capture_output=True, text=True).stdout
+
+          badging = sh('aapt2', 'dump', 'badging', APK)
+          paths = set(re.findall(r"application-icon-\d+:'([^']+)'", badging))
+          m = re.search(r"icon='([^']+)'", badging)
+          if m:
+              paths.add(m.group(1))
+          print('Icon paths:', sorted(paths))
+
+          # resource table: id/name -> files
+          by_key = {}
+          cur = []
+          for line in sh('aapt2', 'dump', 'resources', APK).splitlines():
+              r = re.search(r'resource (0x[0-9a-fA-F]+) (?:[\w.]+:)?(\w+/\w+)', line)
+              if r:
+                  cur = by_key.setdefault(r.group(1).lower(), [])
+                  by_key[r.group(2)] = cur
+                  continue
+              f = re.search(r'\(file\) (\S+)', line)
+              if f:
+                  cur.append(f.group(1))
+
+          targets = {}  # zip path -> mode
+          for p in paths:
+              if p.endswith(('.png', '.webp')):
+                  targets[p] = 'full'
+
+          # adaptive icon (xml): replace its raster layers only
+          for p in [x for x in paths if x.endswith('.xml')]:
+              tree = sh('aapt2', 'dump', 'xmltree', '--file', p, APK)
+              layer = None
+              for line in tree.splitlines():
+                  e = re.search(r'E: (background|foreground|monochrome)', line)
+                  if e:
+                      layer = e.group(1)
+                      continue
+                  a = re.search(r'drawable\(0x[0-9a-f]+\)=@(0x[0-9a-fA-F]+|[\w.]+:)?([\w/]*)', line)
+                  if layer and 'drawable(' in line:
+                      k = re.search(r'=@(\S+)', line).group(1).split(' ')[0]
+                      k = re.sub(r'^[\w.]+:', '', k)
+                      files = by_key.get(k.lower()) or by_key.get(k) or []
+                      for fp in files:
+                          if fp.endswith(('.png', '.webp')):
+                              targets[fp] = 'bg' if layer == 'background' else 'fg'
+                          else:
+                              print('WARNING: layer', layer, 'is', fp, '(not an image, left unchanged)')
+                      layer = None
+
+          # round icons
+          zin = zipfile.ZipFile(APK)
+          for n in zin.namelist():
+              if re.search(r'/ic_launcher_round\.(png|webp)$', n):
+                  targets.setdefault(n, 'full')
+
+          print('Will replace:', targets)
+          logo = Image.open('icon.png').convert('RGBA')
+
+          def render(w, h, mode):
+              if mode == 'bg':
+                  return Image.new('RGBA', (w, h), (255, 255, 255, 255))
+              canvas = Image.new('RGBA', (w, h), (0, 0, 0, 0))
+              s = min(w, h) * (0.6 if mode == 'fg' else 1.0)
+              ratio = min(s / logo.width, s / logo.height)
+              lg = logo.resize((max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))), Image.LANCZOS)
+              canvas.paste(lg, ((w - lg.width) // 2, (h - lg.height) // 2), lg)
+              return canvas
+
+          count = 0
+          with zipfile.ZipFile('stripped.apk', 'w') as zout:
+              for item in zin.infolist():
+                  name = item.filename
+                  if re.match(r'META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$', name):
+                      continue  # old signature, will be re-signed
+                  data = zin.read(name)
+                  if name in targets:
+                      old = Image.open(io.BytesIO(data))
+                      img = render(old.width, old.height, targets[name])
+                      buf = io.BytesIO()
+                      img.save(buf, 'WEBP' if name.endswith('.webp') else 'PNG')
+                      data = buf.getvalue()
+                      count += 1
+                  zout.writestr(item, data, compress_type=item.compress_type)
+          print('Replaced images:', count)
+          if count == 0:
+              sys.exit('ERROR: no icon image file found to replace')
+          PY
+
+      - name: Align and sign
+        run: |
+          keytool -genkeypair -keystore ks.jks -alias key -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android -dname "CN=Android"
+          zipalign -p -f 4 stripped.apk aligned.apk
+          apksigner sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
+            --out new-app.apk aligned.apk
+
+      - name: Upload new APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: new-app
+          path: new-app.apk
+          
