@@ -4,9 +4,16 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
+
+      - name: Install ImageMagick
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y imagemagick
+
       - name: Change icon and sign
         run: |
+          set -ex
           wget -q -O apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
           java -jar apktool.jar d app.apk -o out
           mkdir -p out/res/drawable-nodpi
@@ -19,7 +26,8 @@ jobs:
           $BT/zipalign -p 4 unsigned.apk new.apk
           keytool -genkeypair -keystore k.jks -storepass 123456 -keypass 123456 -alias a -keyalg RSA -keysize 2048 -validity 10000 -dname CN=a
           $BT/apksigner sign --ks k.jks --ks-pass pass:123456 new.apk
-      - uses: actions/upload-artifact@v4
+
+      - uses: actions/upload-artifact@v6
         with:
           name: new-apk
           path: new.apk
