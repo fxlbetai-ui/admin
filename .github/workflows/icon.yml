@@ -1,33 +1,72 @@
-name: Change Icon
-on: workflow_dispatch
+name: Change App Icon
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'icon.png'
+      - 'app.apk'
+
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      - name: Install ImageMagick
+      - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y imagemagick
+          sudo apt-get install -y imagemagick zipalign apksigner
+          wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -O apktool.jar
 
-      - name: Change icon and sign
+      - name: Decode APK (code untouched)
+        run: java -jar apktool.jar d -s -f app.apk -o out
+
+      - name: Replace only the app icon
         run: |
-          set -ex
-          wget -q -O apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
-          java -jar apktool.jar d app.apk -o out
-          mkdir -p out/res/drawable-nodpi
-          convert icon.png -resize 512x512 out/res/drawable-nodpi/myicon.png
-          M=out/AndroidManifest.xml
-          sed -i -E 's/android:(icon|roundIcon)="[^"]*"/android:\1="@drawable\/myicon"/g' $M
-          grep -q 'android:icon=' $M || sed -i 's/<application /<application android:icon="@drawable\/myicon" /' $M
-          java -jar apktool.jar b out -o unsigned.apk
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          $BT/zipalign -p 4 unsigned.apk new.apk
-          keytool -genkeypair -keystore k.jks -storepass 123456 -keypass 123456 -alias a -keyalg RSA -keysize 2048 -validity 10000 -dname CN=a
-          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 new.apk
+          VALS=$(grep -oP 'android:(icon|roundIcon)="@\K[^"]+' out/AndroidManifest.xml | sort -u)
+          echo "Icon resources: $VALS"
+          for V in $VALS; do
+            TYPE=${V%%/*}
+            NAME=${V##*/}
+            FOUND=0
+            for DIR in out/res/${TYPE} out/res/${TYPE}-*; do
+              [ -d "$DIR" ] || continue
+              for F in "$DIR/$NAME".*; do
+                [ -f "$F" ] || continue
+                case "$F" in
+                  *.png|*.webp)
+                    SIZE=$(identify -format "%wx%h" "$F")
+                    convert icon.png -background none -resize "$SIZE" -gravity center -extent "$SIZE" "$F"
+                    FOUND=1
+                    ;;
+                  *.xml)
+                    rm -f "$F"
+                    ;;
+                esac
+              done
+            done
+            if [ "$FOUND" = "0" ]; then
+              mkdir -p "out/res/${TYPE}-xxxhdpi"
+              convert icon.png -background none -resize 192x192 -gravity center -extent 192x192 "out/res/${TYPE}-xxxhdpi/${NAME}.png"
+            fi
+          done
 
-      - uses: actions/upload-artifact@v6
+      - name: Rebuild APK
+        run: java -jar apktool.jar b out -o rebuilt.apk
+
+      - name: Align and sign
+        run: |
+          keytool -genkeypair -keystore ks.jks -alias key -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android -dname "CN=Android"
+          zipalign -p -f 4 rebuilt.apk aligned.apk
+          apksigner sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
+            --out new-app.apk aligned.apk
+
+      - name: Upload new APK
+        uses: actions/upload-artifact@v4
         with:
-          name: new-apk
-          path: new.apk
+          name: new-app
+          path: new-app.apk
+          
