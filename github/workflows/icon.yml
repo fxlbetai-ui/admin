@@ -1,0 +1,25 @@
+name: Change Icon
+on: workflow_dispatch
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Change icon and sign
+        run: |
+          wget -q -O apktool.jar https://github.com/iBotPeaches/Apktool/releases/download/v2.11.1/apktool_2.11.1.jar
+          java -jar apktool.jar d app.apk -o out
+          mkdir -p out/res/drawable-nodpi
+          convert icon.png -resize 512x512 out/res/drawable-nodpi/myicon.png
+          M=out/AndroidManifest.xml
+          sed -i -E 's/android:(icon|roundIcon)="[^"]*"/android:\1="@drawable\/myicon"/g' $M
+          grep -q 'android:icon=' $M || sed -i 's/<application /<application android:icon="@drawable\/myicon" /' $M
+          java -jar apktool.jar b out -o unsigned.apk
+          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
+          $BT/zipalign -p 4 unsigned.apk new.apk
+          keytool -genkeypair -keystore k.jks -storepass 123456 -keypass 123456 -alias a -keyalg RSA -keysize 2048 -validity 10000 -dname CN=a
+          $BT/apksigner sign --ks k.jks --ks-pass pass:123456 new.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: new-apk
+          path: new.apk
