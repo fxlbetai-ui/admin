@@ -1,4 +1,4 @@
-name: Change App Icon
+name: Change App Icon PNG
 
 on:
   workflow_dispatch:
@@ -15,193 +15,37 @@ jobs:
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           echo "$BT" >> $GITHUB_PATH
           sudo apt-get update
-          sudo apt-get install -y potrace imagemagick
-          pip install pillow || pip install --break-system-packages pillow
+          sudo apt-get install -y imagemagick
+          wget -q https://github.com/iBotPeaches/Apktool/releases/download/v2.9.3/apktool_2.9.3.jar -O apktool.jar
 
-      - name: Trace icon.png into vector icon layers
+      - name: Decode APK (code is not touched)
+        run: java -jar apktool.jar d -s -f app.apk -o out
+
+      - name: Point the app icon to your PNG
         run: |
-          mkdir -p vec/res/drawable
-          python3 - <<'PY'
-          import re, subprocess
+          M=out/AndroidManifest.xml
+          echo "Before:"
+          grep -oE 'android:(icon|roundIcon)="[^"]*"' $M || true
+          sed -i -E 's/ android:roundIcon="[^"]*"//g; s/android:icon="[^"]*"/android:icon="@mipmap\/ic_launcher_new"/g' $M
+          echo "After:"
+          grep -oE 'android:(icon|roundIcon)="[^"]*"' $M || true
+          grep -q 'ic_launcher_new' $M || { echo "ERROR: android:icon not found in manifest"; exit 1; }
+          for pair in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
+            D=${pair%%:*}
+            S=${pair##*:}
+            mkdir -p out/res/mipmap-$D
+            convert icon.png -background none -resize ${S}x${S} -gravity center -extent ${S}x${S} out/res/mipmap-$D/ic_launcher_new.png
+          done
+          ls out/res | grep mipmap
 
-          def run(*a):
-              subprocess.run(a, check=True)
-
-          # bright logo on dark background -> black shape on white, cropped tight
-          run('convert', 'icon.png', '-background', 'black', '-alpha', 'remove',
-              '-colorspace', 'Gray', '-threshold', '30%', '-negate',
-              '-trim', '+repage', 'vec/t.pbm')
-          run('potrace', '-s', '-o', 'vec/t.svg', 'vec/t.pbm')
-
-          svg = open('vec/t.svg').read()
-          vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
-          W, H = float(vb.group(1)), float(vb.group(2))
-          tm = re.search(r'translate\(([-\d.]+),\s*([-\d.]+)\)\s*scale\(([-\d.]+),\s*([-\d.]+)\)', svg)
-          tx0, ty0, sx, sy = [float(v) for v in tm.groups()]
-          d = ' '.join(' '.join(re.findall(r'<path d="([^"]*)"', svg)).split())
-          print('size', W, H, 'transform', tx0, ty0, sx, sy, 'pathlen', len(d))
-
-          s = 58.0 / max(W, H)
-          tx = (108 - W * s) / 2
-          ty = (108 - H * s) / 2
-
-          def lerp(c1, c2, t):
-              return tuple(round(c1[i] + (c2[i] - c1[i]) * t) for i in range(3))
-
-          top, mid, bot = (0xF7, 0xE5, 0x8A), (0xD9, 0xAE, 0x3C), (0xAA, 0x7A, 0x1E)
-          N = 8
-          W10, H10 = W / abs(sx), H / abs(sy)
-          bands = ''
-          for i in range(N):
-              t = (i + 0.5) / N          # 0 = top of logo, 1 = bottom
-              c = lerp(top, mid, t * 2) if t < 0.5 else lerp(mid, bot, (t - 0.5) * 2)
-              col = '#FF%02X%02X%02X' % c
-              # potrace space is flipped: top of the image has the largest y
-              y1 = H10 * (1 - i / N) + 2
-              y0 = H10 * (1 - (i + 1) / N) - (2 if i < N - 1 else 20)
-              if i == 0:
-                  y1 = H10 + 20
-              bands += f"""      <group>
-                <clip-path android:pathData="M-20,{y0:.1f}L{W10 + 20:.1f},{y0:.1f}L{W10 + 20:.1f},{y1:.1f}L-20,{y1:.1f}z" />
-                <path android:fillColor="{col}" android:pathData="{d}" />
-              </group>
-          """
-
-          fg = f"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-            <group android:translateX="{tx}" android:translateY="{ty}" android:scaleX="{s}" android:scaleY="{s}">
-              <group android:translateX="{tx0}" android:translateY="{ty0}" android:scaleX="{sx}" android:scaleY="{sy}">
-          {bands}    </group>
-            </group>
-          </vector>
-          """
-          bg = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-            <path android:fillColor="#FF000000" android:pathData="M0,0h108v108h-108z" />
-          </vector>
-          """
-          open('vec/res/drawable/fg.xml', 'w').write(fg)
-          open('vec/res/drawable/bg.xml', 'w').write(bg)
-          open('vec/AndroidManifest.xml', 'w').write(
-              '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x.y.z">'
-              '<uses-sdk android:minSdkVersion="26" /></manifest>')
-          PY
-          JAR=$(find $ANDROID_HOME/platforms -name android.jar | sort -V | tail -1)
-          aapt2 compile --dir vec/res -o vec/compiled.zip
-          aapt2 link -I "$JAR" --manifest vec/AndroidManifest.xml -o vec/out.apk vec/compiled.zip
-          unzip -o vec/out.apk 'res/*' -d vec/out
-          find vec/out -type f
-          [ "$(find vec/out -type f | wc -l)" = "2" ] || { echo "ERROR: extra generated resources"; exit 1; }
-          cp "$(find vec/out -name fg.xml | head -1)" vec/fg.bin
-          cp "$(find vec/out -name bg.xml | head -1)" vec/bg.bin
-
-      - name: Replace only icon files inside the APK
-        run: |
-          python3 - <<'PY'
-          import re, io, sys, subprocess, zipfile
-          from PIL import Image
-
-          APK = 'app.apk'
-
-          def sh(*a):
-              return subprocess.run(a, capture_output=True, text=True).stdout
-
-          badging = sh('aapt2', 'dump', 'badging', APK)
-          paths = set(re.findall(r"application-icon-\d+:'([^']+)'", badging))
-          m = re.search(r"icon='([^']+)'", badging)
-          if m:
-              paths.add(m.group(1))
-          print('Icon paths:', sorted(paths))
-
-          by_key = {}
-          cur = []
-          for line in sh('aapt2', 'dump', 'resources', APK).splitlines():
-              r = re.search(r'resource (0x[0-9a-fA-F]+) (?:[\w.]+:)?(\w+/\w+)', line)
-              if r:
-                  cur = by_key.setdefault(r.group(1).lower(), [])
-                  by_key[r.group(2)] = cur
-                  continue
-              f = re.search(r'\(file\) (\S+)', line)
-              if f:
-                  cur.append(f.group(1))
-
-          targets = {}      # raster files
-          xml_targets = {}  # xml layer files
-          for p in paths:
-              if p.endswith(('.png', '.webp')):
-                  targets[p] = 'full'
-
-          for p in [x for x in paths if x.endswith('.xml')]:
-              tree = sh('aapt2', 'dump', 'xmltree', '--file', p, APK)
-              layer = None
-              for line in tree.splitlines():
-                  e = re.search(r'E: (background|foreground|monochrome)', line)
-                  if e:
-                      layer = e.group(1)
-                      continue
-                  if layer and 'drawable(' in line:
-                      k = re.search(r'=@(\S+)', line).group(1)
-                      k = re.sub(r'^[\w.]+:', '', k)
-                      files = by_key.get(k.lower()) or by_key.get(k) or []
-                      for fp in files:
-                          if fp.endswith(('.png', '.webp')):
-                              targets[fp] = 'bg' if layer == 'background' else 'fg'
-                          elif fp.endswith('.xml'):
-                              xml_targets[fp] = 'bg' if layer == 'background' else 'fg'
-                      layer = None
-
-          zin = zipfile.ZipFile(APK)
-          for n in zin.namelist():
-              if re.search(r'/ic_launcher_round\.(png|webp)$', n):
-                  targets.setdefault(n, 'full')
-
-          print('Raster to replace:', targets)
-          print('XML layers to replace:', xml_targets)
-          logo = Image.open('icon.png').convert('RGBA')
-
-          def render(w, h, mode):
-              if mode == 'bg':
-                  return Image.new('RGBA', (w, h), (13, 17, 23, 255))
-              canvas = Image.new('RGBA', (w, h), (0, 0, 0, 0))
-              s = min(w, h) * (0.6 if mode == 'fg' else 1.0)
-              ratio = min(s / logo.width, s / logo.height)
-              lg = logo.resize((max(1, int(logo.width * ratio)), max(1, int(logo.height * ratio))), Image.LANCZOS)
-              canvas.paste(lg, ((w - lg.width) // 2, (h - lg.height) // 2), lg)
-              return canvas
-
-          fg_bin = open('vec/fg.bin', 'rb').read()
-          bg_bin = open('vec/bg.bin', 'rb').read()
-
-          count = 0
-          with zipfile.ZipFile('stripped.apk', 'w') as zout:
-              for item in zin.infolist():
-                  name = item.filename
-                  if re.match(r'META-INF/(MANIFEST\.MF|.*\.(SF|RSA|DSA|EC))$', name):
-                      continue
-                  data = zin.read(name)
-                  if name in targets:
-                      old = Image.open(io.BytesIO(data))
-                      img = render(old.width, old.height, targets[name])
-                      buf = io.BytesIO()
-                      img.save(buf, 'WEBP' if name.endswith('.webp') else 'PNG')
-                      data = buf.getvalue()
-                      count += 1
-                  elif name in xml_targets:
-                      data = bg_bin if xml_targets[name] == 'bg' else fg_bin
-                      count += 1
-                  zout.writestr(item, data, compress_type=item.compress_type)
-          print('Replaced files:', count)
-          if count == 0:
-              sys.exit('ERROR: no icon file found to replace')
-          PY
+      - name: Rebuild APK
+        run: java -jar apktool.jar b out -o rebuilt.apk
 
       - name: Align and sign
         run: |
           keytool -genkeypair -keystore ks.jks -alias key -keyalg RSA -keysize 2048 -validity 10000 \
             -storepass android -keypass android -dname "CN=Android"
-          zipalign -p -f 4 stripped.apk aligned.apk
+          zipalign -p -f 4 rebuilt.apk aligned.apk
           apksigner sign --ks ks.jks --ks-pass pass:android --key-pass pass:android \
             --out new-app.apk aligned.apk
 
@@ -209,5 +53,5 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: new-app
-          path: new-app.app
+          path: new-app.apk
           
