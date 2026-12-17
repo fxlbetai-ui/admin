@@ -14,34 +14,71 @@ jobs:
         run: |
           BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
           echo "$BT" >> $GITHUB_PATH
+          sudo apt-get update
+          sudo apt-get install -y potrace imagemagick
           pip install pillow || pip install --break-system-packages pillow
 
-      - name: Build GitHub logo icon layers (binary XML)
+      - name: Trace icon.png into vector icon layers
         run: |
-          BT=$(ls -d $ANDROID_HOME/build-tools/* | sort -V | tail -1)
-          JAR=$(find $ANDROID_HOME/platforms -name android.jar | sort -V | tail -1)
           mkdir -p vec/res/drawable
-          cat > vec/AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x.y.z">
-            <uses-sdk android:minSdkVersion="26" />
-          </manifest>
-          XML
-          cat > vec/res/drawable/bg.xml <<'XML'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+          python3 - <<'PY'
+          import re, subprocess
+
+          def run(*a):
+              subprocess.run(a, check=True)
+
+          # bright logo on dark background -> black shape on white, cropped tight
+          run('convert', 'icon.png', '-background', 'black', '-alpha', 'remove',
+              '-colorspace', 'Gray', '-threshold', '30%', '-negate',
+              '-trim', '+repage', 'vec/t.pbm')
+          run('potrace', '-s', '-o', 'vec/t.svg', 'vec/t.pbm')
+
+          svg = open('vec/t.svg').read()
+          vb = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', svg)
+          W, H = float(vb.group(1)), float(vb.group(2))
+          tm = re.search(r'translate\(([-\d.]+),\s*([-\d.]+)\)\s*scale\(([-\d.]+),\s*([-\d.]+)\)', svg)
+          tx0, ty0, sx, sy = [float(v) for v in tm.groups()]
+          d = ' '.join(' '.join(re.findall(r'<path d="([^"]*)"', svg)).split())
+          print('size', W, H, 'transform', tx0, ty0, sx, sy, 'pathlen', len(d))
+
+          s = 58.0 / max(W, H)
+          tx = (108 - W * s) / 2
+          ty = (108 - H * s) / 2
+
+          fg = f"""<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              xmlns:aapt="http://schemas.android.com/aapt"
               android:width="108dp" android:height="108dp"
               android:viewportWidth="108" android:viewportHeight="108">
-            <path android:fillColor="#FF0D1117" android:pathData="M0,0h108v108h-108z" />
-          </vector>
-          XML
-          cat > vec/res/drawable/fg.xml <<'XML'
-          <vector xmlns:android="http://schemas.android.com/apk/res/android"
-              android:width="108dp" android:height="108dp"
-              android:viewportWidth="108" android:viewportHeight="108">
-            <group android:translateX="24" android:translateY="24" android:scaleX="3.75" android:scaleY="3.75">
-              <path android:fillColor="#FFFFFFFF" android:pathData="M8,0C3.58,0 0,3.58 0,8c0,3.54 2.29,6.53 5.47,7.59 0.4,0.07 0.55,-0.17 0.55,-0.38 0,-0.19 -0.01,-0.82 -0.01,-1.49 -2.01,0.37 -2.53,-0.49 -2.69,-0.94 -0.09,-0.23 -0.48,-0.94 -0.82,-1.13 -0.28,-0.15 -0.68,-0.52 -0.01,-0.53 0.63,-0.01 1.08,0.58 1.23,0.82 0.72,1.21 1.87,0.87 2.33,0.66 0.07,-0.52 0.28,-0.87 0.51,-1.07 -1.78,-0.2 -3.64,-0.89 -3.64,-3.95 0,-0.87 0.31,-1.59 0.82,-2.15 -0.08,-0.2 -0.36,-1.02 0.08,-2.12 0,0 0.67,-0.21 2.2,0.82 0.64,-0.18 1.32,-0.27 2,-0.27 0.68,0 1.36,0.09 2,0.27 1.53,-1.04 2.2,-0.82 2.2,-0.82 0.44,1.1 0.16,1.92 0.08,2.12 0.51,0.56 0.82,1.27 0.82,2.15 0,3.07 -1.87,3.75 -3.65,3.95 0.29,0.25 0.54,0.73 0.54,1.48 0,1.07 -0.01,1.93 -0.01,2.2 0,0.21 0.15,0.46 0.55,0.38C13.71,14.53 16,11.53 16,8 16,3.58 12.42,0 8,0z" />
+            <group android:translateX="{tx}" android:translateY="{ty}" android:scaleX="{s}" android:scaleY="{s}">
+              <group android:translateX="{tx0}" android:translateY="{ty0}" android:scaleX="{sx}" android:scaleY="{sy}">
+                <path android:pathData="{d}">
+                  <aapt:attr name="android:fillColor">
+                    <gradient android:type="linear"
+                        android:startX="0" android:startY="{H / sx}"
+                        android:endX="{W / sx}" android:endY="0">
+                      <item android:offset="0.0" android:color="#FFF7E58A" />
+                      <item android:offset="0.5" android:color="#FFD9AE3C" />
+                      <item android:offset="1.0" android:color="#FFAA7A1E" />
+                    </gradient>
+                  </aapt:attr>
+                </path>
+              </group>
             </group>
           </vector>
-          XML
+          """
+          bg = """<vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+            <path android:fillColor="#FF000000" android:pathData="M0,0h108v108h-108z" />
+          </vector>
+          """
+          open('vec/res/drawable/fg.xml', 'w').write(fg)
+          open('vec/res/drawable/bg.xml', 'w').write(bg)
+          open('vec/AndroidManifest.xml', 'w').write(
+              '<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="x.y.z">'
+              '<uses-sdk android:minSdkVersion="26" /></manifest>')
+          PY
+          JAR=$(find $ANDROID_HOME/platforms -name android.jar | sort -V | tail -1)
           aapt2 compile --dir vec/res -o vec/compiled.zip
           aapt2 link -I "$JAR" --manifest vec/AndroidManifest.xml -o vec/out.apk vec/compiled.zip
           unzip -o vec/out.apk 'res/*' -d vec/out
@@ -162,3 +199,4 @@ jobs:
         with:
           name: new-app
           path: new-app.apk
+          
